@@ -22,6 +22,13 @@ priv const OWN_FACE: u8 = ui.FACE_USER + 2
 priv const BYTES_PER_TURN: u64 = 524288
 /// After a turn that read this much the next one starts at once, because more is on its way.
 priv const FLOOD: u64 = 65536
+/// How long after such a turn more output is expected. The console stops when its pipe is full, which takes
+/// it less than 2 ms, so until then the window sleeps less and draws less often: nothing is read meanwhile.
+priv const FLOOD_LASTS: u64 = 50 * MS
+/// The least time between two frames that only show new output. A frame can wait 12 ms for the screen, so in
+/// a flood a shorter time than that leaves one read for each frame.
+priv const FRAME_EVERY: u64 = 8 * MS
+priv const FLOOD_FRAME_EVERY: u64 = 16 * MS
 /// A shell that fails this soon after starting keeps its pane open, so its message can be read.
 priv const EARLY_EXIT: u64 = 3000 * MS
 /// The longest a count of changed files may take.
@@ -93,6 +100,8 @@ struct App {
     hooks: str
     /// Whether the last turn read so much that more must be waiting.
     flooded: bool
+    /// When a turn last read that much.
+    flood_at: u64
     sh: ui.Window
     scene: ui.Scene<Command>
     tracker: ui.terminal.InputTracker
@@ -240,6 +249,7 @@ fn run(folder: str) -> u8 needs { DesktopSys, std.sys.Env, std.sys.Fs, std.sys.S
         shells: []
         hooks
         flooded: false
+        flood_at: 0
         scene: move scene
         tracker: ui.terminal.InputTracker.new()
         mac
@@ -650,7 +660,10 @@ fn App.pump(mut app: App, now: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Pro
                 }
             }
         }
-        if buffer.len() >= FLOOD { app.flooded = true }
+        if buffer.len() >= FLOOD {
+            app.flooded = true
+            app.flood_at = now
+        }
         if buffer.len() > 0 {
             app.busy_at = now
             let actions: Vec<ui.terminal.PaneAction> = []
@@ -2369,7 +2382,8 @@ fn App.frame(mut app: App, now: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Pr
         if app.model.panes[p].state.dirty { changed = true }
         if app.model.panes[p].settles_at() is .Some(due) && due <= now { changed = true }
     }
-    if !app.dirty && app.presented > 0 && now - app.presented < 8 * MS { return }
+    let every = if app.in_flood(now) { FLOOD_FRAME_EVERY } else { FRAME_EVERY }
+    if !app.dirty && app.presented > 0 && now - app.presented < every { return }
     // Only now is it sure that what the panes hold is drawn, or was already.
     app.see(l)
     let states: Vec<Option<Status>> = []
@@ -2401,13 +2415,15 @@ fn App.place_ime(mut app: App, l: TabLayout) needs { ui.WindowHost } {
     let _ = app.sh.set_ime_cursor(ui.ImeCursor.inactive())
 }
 
+/// Whether a shell wrote a lot a moment ago, so more is likely on its way.
+fn App.in_flood(app: App, now: u64) -> bool { now - app.flood_at < FLOOD_LASTS }
+
 /// How long the window may sleep. Shells are polled, so this is short while anything happens and
 /// longer once the terminal has been quiet for a while.
 fn App.wait_ms(app: App, now: u64) -> u64 needs { ui.WindowHost } {
     if app.dirty || app.flooded { return 0 }
     let quiet = now - app.busy_at
-    let wait: u64 = if quiet < 300 * MS { 4 } else if quiet < 3000 * MS { 15 } else { 30 }
-    if app.scene.wants_frame() || app.sh.has_pending_submit() { wait = 8 }
+    let wait: u64 = if app.in_flood(now) { 1 } else if app.scene.wants_frame() || app.sh.has_pending_submit() { 8 } else if quiet < 300 * MS { 4 } else if quiet < 3000 * MS { 15 } else { 30 }
     for i in 0..app.model.panes.len() {
         if app.model.panes[i].state.next_tick_deadline_ns(now) is .Some(due) {
             let left = if due > now { (due - now) / MS + 1 } else { 0 }

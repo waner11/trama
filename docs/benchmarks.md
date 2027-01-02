@@ -60,8 +60,48 @@ did not. These are all the rounds in MB/s, from slowest to fastest, with the sam
 | Colored, laptop screen at 150 % | 29.2, 36.7, **63.2**, 69.8, 74.6 | 53.1, 53.6, **53.7**, 54.6, 55.2 |
 
 So on the external screen both are about as fast, and on the laptop screen Kronidas was slower with plain
-text in four rounds of five. The reason is not known yet. This page used to say that Kronidas 0.1 was 1.6
-times faster with plain text. That came from three rounds, too few for a number that moves this much.
+text in four rounds of five. The [next section](#why-it-varied) says why. This page used to say that Kronidas
+0.1 was 1.6 times faster with plain text. That came from three rounds, too few for a number that moves this much.
+
+## Why it varied
+
+This was found on January 2, 2027, and the change is for the version after 0.2.0. The table at the top is still
+about 0.2.0.
+
+Kronidas reads and draws in one thread, and the console stops writing when the pipe between them is full. That
+takes it less than 2 ms. A log of every turn of the loop showed two moments when nobody was reading:
+
+- **Drawing.** Kronidas drew every 8 ms at most, counted from when it began to draw. In a slow round each frame
+  waited for the screen, up to 13 ms, so the next one was due as soon as it ended. Kronidas then read one full
+  pipe for each frame and spent 570 to 840 ms of a round of 630 to 900 ms waiting for the screen. In a fast
+  round the frames did not wait, and some rounds went from one to the other halfway. What makes the screen
+  take longer in some rounds was not found.
+- **Sleeping.** When the pipe was empty it slept 4 ms, which kept even the fast rounds under about 90 MB/s.
+
+Now, for 50 ms after a turn that read 64 KB or more, it draws every 16 ms at most and sleeps 1 ms. Either change
+alone is not enough. These are the slowest and the fastest of five rounds of plain text, in MB/s, in a trial
+that drew every 33 ms:
+
+| | External screen | Laptop screen |
+|---|---:|---:|
+| Before | 32 to 46 | 32 to 86 |
+| Sleeps less | 33 to 47 | 34 to 80 |
+| Draws less often | 78 to 83 | 78 to 81 |
+| Both | 175 to 196 | 174 to 190 |
+
+And these are all the rounds of the change as it was left, in turns with the code of 0.2.0, from slowest to
+fastest:
+
+| | 0.2.0 | With the change |
+|---|---|---|
+| Plain, external screen at 100 % | 44.1, 70.1, 75.9, 83.5, 87.2, 91.2 | 179.5, 183.9, 189.9, 190.2, 190.5, 197.2 |
+| Plain, laptop screen at 150 % | 27.2, 27.4, 28.4, 29.3, 29.6, 86.7 | 174.7, 184.5, 187.0, 187.7, 188.7, 189.7 |
+| Colored, external screen at 100 % | 63.9, 66.1, 66.2, 69.8, 72.6, 72.9 | 99.1, 99.9, 99.9, 100.2, 100.2, 104.3 |
+| Colored, laptop screen at 150 % | 48.0, 63.1, 66.8, 69.8, 72.1, 73.1 | 99.4, 100.1, 100.7, 100.8, 101.9, 102.1 |
+
+CPU spent on the output went from 0.71 to 0.81 s down to 0.66 to 0.70 s. Idle CPU, in three more rounds on each
+screen, was 0.42 to 0.44 % before and 0.43 to 0.44 % after. With the console that comes with Windows the speed
+stayed at 19 MB/s, because there the console is what takes the time. Warp was not measured that day.
 
 ## Why output got faster in 0.1
 
